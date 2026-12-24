@@ -14,6 +14,25 @@
 
 ---
 
+**See where a conversation, a saved artifact and a small app fit into the same desktop workspace.**
+
+![Paprwork desktop demo with Chat, Apps, Memory, Artifacts and the new conversation screen](docs/screenshots/overview.png)
+
+*Captured from the built-in browser demo in this fork. The demo uses sample content and does not exercise live desktop permissions.*
+
+[Demo files](ui/dist-demo) · [Installation](INSTALL.md) · [Contributing](CONTRIBUTING.md)
+
+## Explore the workspace
+
+This fork preserves the upstream Paprwork project and its development guide below. Use the browser demo to learn the layout, then run the desktop build for local integrations.
+
+1. Serve the included demo from the repository root with `python3 -m http.server 8080 --bind 127.0.0.1 --directory ui/dist-demo`. Open `http://127.0.0.1:8080` and locate **Chat**, **Apps**, **Memory** and **Artifacts**.
+2. In a configured desktop workspace, start with sample material. Ask for a summary in Chat, then inspect the result before saving it for reuse.
+3. Use Artifacts for a deliverable you want to revisit. Use Apps when the same job would benefit from a repeated interaction, such as updating a project dashboard.
+4. Inspect the chosen model and connected tools before introducing real files. Keep the first run limited to a disposable folder.
+
+For an example review, ask which claims in a short brief need sources. Keep the original text alongside the proposed changes so a teammate can check them.
+
 ## ✨ Features
 
 - **🤖 Multi-Provider AI Support** - Claude, GPT, and Gemini models with seamless switching
