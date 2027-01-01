@@ -114,6 +114,7 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true
   },
+  "beforePack": "./scripts/verify-package-gateway-env.cjs",
   "afterPack": "./scripts/afterPack.cjs",
   "pkg": {
     "installLocation": "/Applications",

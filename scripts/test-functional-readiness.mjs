@@ -146,6 +146,7 @@ async function launch(gatewayPort, providerPort, realModel) {
     env.OLLAMA_BASE_URL = realModel.baseURL;
   }
   const executablePath = process.env.PAPR_READINESS_EXECUTABLE && path.resolve(process.env.PAPR_READINESS_EXECUTABLE);
+  gatewayPid = undefined;
   application = await electron.launch({
     ...(executablePath ? { executablePath } : {}),
     args: [ ...(executablePath ? [] : [project]), `--user-data-dir=${profile}` ],
@@ -202,10 +203,10 @@ async function send(page, type, payload, id = randomUUID()) {
   return id;
 }
 
-async function response(page, id, { type, chunk } = {}) {
+async function response(page, id, { type, chunk, timeout = 35_000 } = {}) {
   const result = await page.waitForFunction(({ id, type, chunk }) => window.readiness.events.find((event) =>
     event.id === id && (!type || event.type === type) && (!chunk || event.data?.type === chunk)),
-  { id, type, chunk }, { timeout: 35_000 });
+  { id, type, chunk }, { timeout });
   return result.jsonValue();
 }
 
@@ -217,12 +218,13 @@ async function call(page, type, payload) {
 
 async function startChat(page, prompt, config) {
   const { chatId } = await call(page, "chat:create", { title: prompt });
-  const id = await send(page, "agent:stream", {
+  const payload = {
     chatId,
     message: prompt,
     config: config ?? { provider: "ollama", model, systemPrompt: "Reply to this synthetic qualification case.", maxSteps: 4 },
-  });
-  return { chatId, id };
+  };
+  const id = await send(page, "agent:stream", payload);
+  return { chatId, id, payload };
 }
 
 async function assertHistory(page, chatId, prompt, outputText) {
@@ -233,23 +235,75 @@ async function assertHistory(page, chatId, prompt, outputText) {
   return history.map(({ id }) => id);
 }
 
-async function restart(gatewayPort, providerPort) {
-  const desktop = application.process();
-  const exited = once(desktop, "exit");
-  process.kill(gatewayPid, "SIGKILL");
-  desktop.kill("SIGKILL");
-  await exited;
+async function closeDesktop({ force = false } = {}) {
+  const instance = application;
   application = undefined;
+  if (!instance) return;
+  const desktop = instance.process();
+  if (desktop.exitCode !== null || desktop.signalCode !== null) return;
+  const exited = once(desktop, "exit").then(() => true);
+  if (!force) {
+    void instance.close().catch(() => undefined);
+    if (await Promise.race([exited, delay(4_000, false, { ref: false })])) return;
+  }
+  if (gatewayPid) {
+    try {
+      process.kill(gatewayPid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
+  desktop.kill("SIGKILL");
+  assert(await Promise.race([exited, delay(4_000, false, { ref: false })]), "Fixture Electron process did not exit");
+}
+
+async function restart(gatewayPort, providerPort) {
+  await closeDesktop({ force: true });
   return launch(gatewayPort, providerPort);
 }
 
-try {
-  await Promise.all([home, profile, path.join(workspace, "data")].map((entry) => mkdir(entry, { recursive: true })));
-  const providerPort = await listen(provider);
-  const reservation = createServer();
-  const gatewayPort = await listen(reservation);
-  await close(reservation);
+function getRealModelConfig() {
+  const suppliedBase = process.env.PAPR_READINESS_REAL_BASE_URL;
+  if (!suppliedBase) return null;
+  const base = new URL(suppliedBase);
+  assert(["127.0.0.1", "localhost", "[::1]"].includes(base.hostname));
+  assert.equal(base.protocol, "http:");
+  const realProvider = process.env.PAPR_READINESS_REAL_PROVIDER ?? "ollama";
+  const realModel = process.env.PAPR_READINESS_REAL_MODEL;
+  assert(["openai", "ollama"].includes(realProvider));
+  assert(realModel, "Set PAPR_READINESS_REAL_MODEL for the loopback inference endpoint");
+  return { provider: realProvider, model: realModel, baseURL: base.toString() };
+}
+
+async function qualifyRealModel(gatewayPort, providerPort, realModel) {
+  const page = await launch(gatewayPort, providerPort, realModel);
+  const prompt = "Write one short sentence about a reusable blue cup.";
+  const real = await startChat(page, prompt, { provider: realModel.provider, model: realModel.model,
+    systemPrompt: "Reply in one sentence. Use no tools or external data.", maxSteps: 1, maxTokens: 72 });
+  const deadline = Date.now() + 180_000;
+  const first = await response(page, real.id, { type: "agent:chunk", chunk: "text-delta", timeout: deadline - Date.now() });
+  assert.equal(first.data.chatId, real.chatId);
+  const done = await response(page, real.id, { type: "agent:complete", timeout: Math.max(1, deadline - Date.now()) });
+  assert.equal(done.data.chatId, real.chatId);
+  await assertHistory(page, real.chatId, prompt, /\S/);
+  console.log(`Loopback model completion verified (${realModel.provider}/${realModel.model}, ${real.chatId})`);
+}
+
+async function qualifyFixture(gatewayPort, providerPort) {
   let page = await launch(gatewayPort, providerPort);
+  await waitUntil(() => page.evaluate(async () => {
+    const response = await fetch("/api/db/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        appId: "bbb7e17e-c810-47ef-b9ce-c8a83c0cd16c",
+        sourceId: "briefs",
+        sql: "SELECT (SELECT count(*) FROM briefs), (SELECT count(*) FROM brief_reviews), (SELECT count(*) FROM tasks), (SELECT count(*) FROM goals), (SELECT count(*) FROM goal_entities)",
+      }),
+    });
+    return response.ok;
+  }), "default Home database migrations");
+  console.log("Fresh profile provisioned all five Home tables without a Papr account");
   await call(page, "settings:save-preferences", {
     cloudSyncEnabled: false, cloudAutoPublishEnabled: false,
   });
@@ -267,9 +321,11 @@ try {
   const first = await response(page, complete.id, { type: "agent:chunk", chunk: "text-delta" });
   assert.equal(first.data.chatId, complete.chatId);
   assert.match(first.data.payload.text, /first token/);
+  await send(page, "agent:stream", complete.payload, complete.id);
   const result = await response(page, complete.id, { type: "agent:complete" });
   assert.equal(result.data.chatId, complete.chatId);
   const completedIds = await assertHistory(page, complete.chatId, completePrompt, /first token.*Second token/);
+  assert.equal(requests.get(completePrompt), 1);
 
   const cancelled = await startChat(page, cancelPrompt);
   await response(page, cancelled.id, { type: "agent:chunk", chunk: "text-delta" });
@@ -283,7 +339,12 @@ try {
   assert.deepEqual(await assertHistory(page, complete.chatId, completePrompt, /Second token/), completedIds);
   assert.deepEqual(await assertHistory(page, cancelled.chatId, cancelPrompt, /first token/), cancelledIds);
   await assertHistory(page, interrupted.chatId, restartPrompt, /first token/);
+  const chats = page.getByRole("button", { name: "Chats", exact: true });
+  await chats.hover();
+  await page.getByRole("menuitem", { name: new RegExp(completePrompt) }).click({ timeout: 15_000 });
+  await page.getByTestId("chat-container").getByText(/Second token/).waitFor({ timeout: 15_000 });
   assert.equal(requests.get(restartPrompt), 1);
+  assert.equal(requests.get(completePrompt), 1);
   console.log(`Completed and interrupted conversations reopened without resubmission (${interrupted.chatId})`);
 
   const { agent: subagent } = await call(page, "subagent:upsert", {
@@ -298,8 +359,12 @@ try {
   const dir = path.join(workspace, "Jobs", job.id);
   jobFiles = { input: path.join(dir, "readiness-input.txt"), output: path.join(dir, "readiness-output.txt") };
   await call(page, "jobs:write-file", { jobId: job.id, filename: "readiness-input.txt", content: sample });
+  await call(page, "jobs:update", { jobId: job.id,
+    command: `${toolPrompt}\nRead only ${jobFiles.input}. Extract its synthetic record into ${jobFiles.output}.`,
+  });
   const finalJob = await call(page, "jobs:run", { jobId: job.id });
   assert.equal(finalJob.status, "completed", JSON.stringify(finalJob));
+  assert(finalJob.lastExecutionId);
   assert.equal(await readFile(jobFiles.output, "utf8"), output);
   const logs = await call(page, "jobs:logs", { jobId: job.id });
   assert.match(logs.logs, /Tool: read_file/);
@@ -327,7 +392,9 @@ try {
   assert.equal(afterRestart.status, "failed");
   assert.match(afterRestart.error, /interrupted/i);
   assert.equal(requests.get(stoppedJobPrompt), 1);
-  assert.equal((await call(page, "jobs:get", { jobId: job.id })).status, "completed");
+  const reopenedJob = await call(page, "jobs:get", { jobId: job.id });
+  assert.equal(reopenedJob.status, "completed");
+  assert.equal(reopenedJob.lastExecutionId, finalJob.lastExecutionId);
   assert.equal((await call(page, "jobs:get", { jobId: stoppedJob.id })).status, "cancelled");
   const settings = await call(page, "settings:get");
   assert.equal(settings.preferences.cloudSyncEnabled, false);
@@ -335,39 +402,36 @@ try {
   assert.equal((await page.evaluate(() => window.electronAPI.telemetry.getEnabled())).enabled, false);
   const artifact = await call(page, "jobs:read-file", { jobId: job.id, filename: "readiness-output.txt" });
   assert.equal(artifact.content, output);
-  assert.equal(await page.evaluate(async (jobId) => {
-    const artifactResponse = await fetch(`/api/jobs/${jobId}/files/readiness-output.txt`);
-    if (!artifactResponse.ok) throw new Error(`Artifact HTTP ${artifactResponse.status}`);
-    return artifactResponse.text();
-  }, job.id), output);
+  const artifactUrl = new URL(`/api/jobs/${job.id}/files/readiness-output.txt`, page.url());
+  const artifactResponse = await page.goto(artifactUrl.href);
+  assert.equal(artifactResponse?.status(), 200);
+  assert.equal((await page.locator("body").innerText()).trim(), output.trim());
   console.log(`Persisted job, tools and reopened artifact verified (${job.id}/readiness-output.txt)`);
   console.log(`Interrupted job had one recoverable status (${held.id})`);
+}
 
-  const realBaseURL = process.env.PAPR_READINESS_REAL_BASE_URL;
-  if (realBaseURL) {
-    const baseURL = new URL(realBaseURL);
-    assert(["127.0.0.1", "localhost", "[::1]"].includes(baseURL.hostname));
-    assert.equal(baseURL.protocol, "http:");
-    const realProvider = process.env.PAPR_READINESS_REAL_PROVIDER ?? "ollama";
-    const realModel = process.env.PAPR_READINESS_REAL_MODEL;
-    assert(["openai", "ollama"].includes(realProvider));
-    assert(realModel, "Set PAPR_READINESS_REAL_MODEL for the loopback inference endpoint");
-    await application.close();
-    application = undefined;
-    page = await launch(gatewayPort, providerPort, { provider: realProvider, baseURL: baseURL.toString() });
-    const prompt = "Write one short sentence about a reusable blue cup.";
-    const real = await startChat(page, prompt, { provider: realProvider, model: realModel,
-      systemPrompt: "Reply in one sentence. Use no tools or external data.", maxSteps: 1, maxTokens: 72 });
-    const done = await response(page, real.id, { type: "agent:complete" });
-    assert.equal(done.data.chatId, real.chatId);
-    await assertHistory(page, real.chatId, prompt, /\S/);
-    console.log(`Additional loopback model completion verified (${realProvider}/${realModel}, ${real.chatId})`);
+try {
+  await Promise.all([home, profile, path.join(workspace, "data")].map((entry) => mkdir(entry, { recursive: true })));
+  const providerPort = await listen(provider);
+  const reservation = createServer();
+  const gatewayPort = await listen(reservation);
+  await close(reservation);
+  const realModel = getRealModelConfig();
+  if (process.argv.includes("--real-model-only")) {
+    assert(realModel, "Set the loopback inference endpoint before running --real-model-only");
+    await qualifyRealModel(gatewayPort, providerPort, realModel);
+  } else {
+    await qualifyFixture(gatewayPort, providerPort);
+    if (realModel) {
+      await closeDesktop();
+      await qualifyRealModel(gatewayPort, providerPort, realModel);
+    }
   }
 } catch (error) {
-  console.error(log.slice(-45_000));
+  console.error(log.slice(-12_000));
   throw error;
 } finally {
-  await application?.close();
   await close(provider);
+  await closeDesktop();
   await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
 }

@@ -162,7 +162,9 @@ async function finishCloudRun(
     await appendCloudRunLog(path.dirname(marker), pending.requestId, payload, recordedAt);
     await syncAfterCloudRun(jobsService, job.id, pending.result, pending);
   } else {
-    const response = await cloudApiFetch("/v1/cloud/runtime/job-runtime", { timeoutMs: 15_000 })
+    const response = await cloudApiFetch("/v1/cloud/runtime/job-runtime", {
+      signal: AbortSignal.timeout(15_000),
+    })
       .catch(() => null);
     if (!response?.ok) throw pendingRunError(pending.requestId);
     const body = await response.json().catch(() => null) as { patches?: JobRuntimePatch[] } | null;
@@ -227,7 +229,7 @@ async function dispatchCloudRun(
       body: { jobId, tier: "sandbox", timeoutMs },
       apiKey,
       idempotencyKey: pending.requestId,
-      timeoutMs: timeoutMs + 30_000,
+      signal: AbortSignal.timeout(timeoutMs + 30_000),
     });
   } catch {
     throw pendingRunError(pending.requestId);

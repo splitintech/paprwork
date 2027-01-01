@@ -1,34 +1,18 @@
-// electron-builder afterPack hook
-// Strips macOS extended attributes (resource forks) from the packaged app
-// before codesigning starts. Without this, codesign fails with:
-// "resource fork, Finder information, or similar detritus not allowed"
+// Clear macOS metadata before signing. Use the Apple binaries since a Python
+// xattr installed earlier on PATH can lack recursive support.
+const { execFileSync } = require("node:child_process");
 
-const { execSync } = require("child_process");
-
-exports.default = async function (context) {
+exports.default = async function afterPack(context) {
   if (process.platform !== "darwin") return;
+  const { appOutDir } = context;
 
-  const appOutDir = context.appOutDir;
-
-  // dot_clean removes ._ resource fork files that cause codesign to fail
   console.log(`  • running dot_clean on ${appOutDir}`);
   try {
-    execSync(`dot_clean "${appOutDir}"`, { stdio: "inherit" });
-  } catch (e) {
-    console.log(`  • dot_clean warning (non-fatal): ${e.message}`);
+    execFileSync("/usr/bin/dot_clean", [appOutDir], { stdio: "inherit" });
+  } catch (error) {
+    console.warn(`  • dot_clean warning: ${error.message}`);
   }
 
-  // Strip all extended attributes recursively
   console.log(`  • stripping extended attributes from ${appOutDir}`);
-  execSync(`xattr -cr "${appOutDir}"`, { stdio: "inherit" });
-
-  // Also strip from individual Electron Helper binaries (names with spaces/parens)
-  try {
-    execSync(
-      `find "${appOutDir}" -name "*.app" -exec xattr -cr {} \\;`,
-      { stdio: "inherit" }
-    );
-  } catch (e) {
-    // non-fatal
-  }
+  execFileSync("/usr/bin/xattr", ["-cr", appOutDir], { stdio: "inherit" });
 };

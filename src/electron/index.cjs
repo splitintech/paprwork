@@ -2342,8 +2342,11 @@ function setupAutoUpdater() {
   ipcMain.on("updater:check", () => {
     console.log("[AutoUpdater] Manual check requested");
     
-    // Check if running in development/unpackaged mode
-    if (!app.isPackaged || process.env.PAPR_AUTO_UPDATE === "false") {
+    if (process.env.PAPR_AUTO_UPDATE === "false") {
+      sendUpdateStatus("error", formatUpdateError("Updates are disabled for this process."));
+      return;
+    }
+    if (!app.isPackaged) {
       console.log("[AutoUpdater] Skipping check - app is not packaged");
       sendUpdateStatus("error", formatUpdateError(
         "Updates are only available in packaged builds. Running from source doesn't support auto-updates."
@@ -2360,11 +2363,7 @@ function setupAutoUpdater() {
   // Check on launch (after a short delay to not block startup)
   setTimeout(() => {
     // Skip auto-check in development mode
-    if (!app.isPackaged || process.env.PAPR_AUTO_UPDATE === "false") {
-      console.log("[AutoUpdater] Skipping initial check - app is not packaged");
-      return;
-    }
-    
+    if (!app.isPackaged || process.env.PAPR_AUTO_UPDATE === "false") return;
     autoUpdater.checkForUpdates().catch((err) => {
       console.error("[AutoUpdater] Initial check failed:", err.message);
       sendUpdateStatus("error", formatUpdateError(err.message));

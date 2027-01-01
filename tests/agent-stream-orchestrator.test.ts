@@ -10,6 +10,23 @@ async function* chunkStream(
 }
 
 describe("agent stream orchestrator", () => {
+  test("emits the first short text delta before requesting the next model chunk", async () => {
+    let moreRequested = false;
+    async function* modelStream() {
+      yield { type: "text-delta", text: "Hello" };
+      moreRequested = true;
+      yield { type: "text-end" };
+    }
+
+    const stream = orchestrateModelStream(modelStream(), "chat-short", []);
+    await expect(stream.next()).resolves.toMatchObject({
+      done: false,
+      value: { type: "text-delta", chatId: "chat-short", payload: { text: "Hello" } },
+    });
+    expect(moreRequested).toBe(false);
+    await expect(stream.next()).resolves.toMatchObject({ done: true });
+  });
+
   test("streams text/reasoning and returns aggregated state", async () => {
     const chunks = [
       { type: "text-delta", text: "hello " },

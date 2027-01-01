@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   candidate:
-    name: Unsigned candidate (${{ matrix.platform }})
+    name: Non-release candidate (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     strategy:
@@ -28,15 +28,16 @@ jobs:
         include:
           - platform: mac-arm64
             runner: macos-15
-            flags: --mac --arm64 -c.mac.identity=null -c.mac.notarize=false
+            flags: --mac --arm64 -c.mac.identity=- -c.mac.notarize=false
             executable: release/mac-arm64/Papr Work.app/Contents/MacOS/Papr Work
           - platform: mac-x64
             runner: macos-15-intel
-            flags: --mac --x64 -c.mac.identity=null -c.mac.notarize=false
+            flags: --mac --x64 -c.mac.identity=- -c.mac.notarize=false
             executable: release/mac/Papr Work.app/Contents/MacOS/Papr Work
           - platform: windows-x64
             runner: windows-latest
             flags: --win --x64
+            install_flags: --force
             executable: release/win-unpacked/Papr Work.exe
           - platform: linux-x64
             runner: ubuntu-latest
@@ -55,8 +56,8 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
-      - name: Build and assemble an unsigned candidate
+      - run: npm ci ${{ matrix.install_flags }}
+      - name: Build and assemble a non-release candidate
         run: |
           npm run build
           npx electron-builder --dir --publish never ${{ matrix.flags }}

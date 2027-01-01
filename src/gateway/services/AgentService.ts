@@ -1949,7 +1949,7 @@ export class AgentService {
         // Warnings start at 90 steps via prepareStep.
         stopWhen: (stopOptions: any) => {
           const stepCount = stopOptions.steps.length;
-          const maxSteps = options?.maxSteps ?? 100;
+          const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
           const FORCE_STOP = 95;
 
           // User sent a follow-up: finish this step (tool results kept) and
@@ -2029,7 +2029,7 @@ export class AgentService {
           );
 
           // Check if approaching step limit and warn the model
-          const maxSteps = options?.maxSteps ?? 100;
+          const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
           const STEP_WARNING_THRESHOLD = 90;
           const stepNumber = stepOptions.stepNumber || 0;
 
@@ -2587,7 +2587,7 @@ export class AgentService {
           );
         }
         const apiKeys = getApiKeysForSanitization();
-        const maxSteps = options?.maxSteps ?? 100;
+        const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
 
         fullStream = createPiCodexStreamWithToolLoop(
           streamSimple as any,

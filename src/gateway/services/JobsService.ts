@@ -1,5 +1,6 @@
 import { openDiagnosticDatabase } from "./databaseDiagnostics/sqlite.js";
 import { gatewayBackgroundBudget } from "./gatewayBackgroundBudget.js";
+import { mapWithConcurrency } from "../utils/mapWithConcurrency.js";
 import { promises as fs } from "fs";
 import path from "path";
 import os from "os";
@@ -623,6 +624,10 @@ export class JobsService {
     await this.loadJobs();
     logJobsStartupStep("Init", "filter tombstones");
     await this.filterTombstonedJobsFromRegistry();
+    // The index contains job definitions only. Recovery needs the durable local
+    // runtime before jobs become visible or eligible for another run.
+    logJobsStartupStep("Init", "hydrate indexed job runtime");
+    await this.hydrateJobsFromRuntimeFiles();
 
     logJobsStartupStep("Init", "run history");
     const runHistory = getJobRunHistory();
@@ -1188,11 +1193,11 @@ export class JobsService {
    * Merge gitignored runtime files into in-memory jobs (runtime-off-git reload path).
    */
   private async hydrateJobsFromRuntimeFiles(): Promise<void> {
-    for (const jobId of this.jobs.keys()) {
-      const merged = await this.readMergedJobRecordFromDisk(jobId);
-      if (merged) {
-        this.setJobInMemory(merged);
-      }
+    const jobs = await mapWithConcurrency([...this.jobs.keys()], 8, (jobId) =>
+      this.readMergedJobRecordFromDisk(jobId),
+    );
+    for (const job of jobs) {
+      if (job) this.setJobInMemory(job);
     }
   }
 
@@ -3808,7 +3813,8 @@ export class JobsService {
     let needsSave = false;
 
     for (const [jobId, job] of this.jobs.entries()) {
-      if (job.status === "running" || job.status === "waiting_permission") {
+      if (job.status === "running" || (job.status === "waiting_permission" && !job.waitingScheduleRisk)) {
+        if (job.lastRunSource?.startsWith("cloud")) continue;
         const currentAttempt = job.currentAttempt ?? 1;
         const maxAttempts = job.maxAttempts ?? job.retries?.maxAttempts ?? 1;
         const retriesRemaining = maxAttempts - currentAttempt;
@@ -3824,7 +3830,7 @@ export class JobsService {
           error:
             retriesRemaining > 0
               ? `Interrupted (app closed during execution). ${retriesRemaining} retries remaining - click Run to retry.`
-              : "Interrupted (app closed) - all retries exhausted.",
+              : "Interrupted (app closed during execution). Click Run to start a new attempt.",
           completedAt: retriesRemaining > 0 ? undefined : now,
           updatedAt: now,
           currentExecutionId: undefined,
