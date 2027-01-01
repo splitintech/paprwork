@@ -11,6 +11,10 @@ vi.mock("../src/gateway/utils/cloudApiClient.js", () => ({
   cloudApiFetch: vi.fn(),
 }));
 
+vi.mock("../src/gateway/utils/keyResolver.js", () => ({
+  getPaprApiKey: vi.fn().mockResolvedValue("synthetic-papr-api-key"),
+}));
+
 vi.mock("../src/gateway/services/CloudSyncService.js", () => ({
   getCloudSyncService: vi.fn(),
 }));
@@ -176,5 +180,50 @@ describe("runJobInCloud", () => {
     await expect(runJobInCloud(service, job.id)).rejects.toThrow(
       /Cloud job run failed \(404\)/i,
     );
+  });
+
+  it("reconciles a lost response by request ID without another dispatch", async () => {
+    const job = makeJob();
+    const service = makeJobsService(job);
+    let requestId: string | undefined;
+    vi.mocked(cloudApiFetch).mockImplementation(async (_path, options) => {
+      if (options?.method === "POST") {
+        requestId = options.idempotencyKey;
+        throw new Error("Synthetic transport loss");
+      }
+      return Response.json({ patches: [] });
+    });
+
+    await expect(runJobInCloud(service, job.id)).rejects.toThrow(/outcome is unknown/i);
+    expect(requestId).toBeTruthy();
+    const restarted = makeJobsService(job);
+    await expect(runJobInCloud(restarted, job.id)).rejects.toThrow(/outcome is unknown/i);
+    expect(cloudApiFetch).toHaveBeenLastCalledWith("/v1/cloud/runtime/job-runtime", expect.anything());
+    const patch = {
+      jobId: job.id, requestId, runId: "provider-run-1", status: "completed",
+      source: "cloud_manual", recordedAt: new Date().toISOString(),
+    };
+    vi.mocked(cloudApiFetch).mockResolvedValueOnce(Response.json({
+      patches: [{ ...patch, requestId: "another-request" }, patch],
+    }));
+    await runJobInCloud(restarted, job.id);
+    expect(restarted.applyCloudRunPatch).toHaveBeenCalledTimes(1);
+    expect(restarted.applyCloudRunPatch).toHaveBeenCalledWith(patch);
+    expect(vi.mocked(cloudApiFetch).mock.calls.filter(([, options]) =>
+      options?.method === "POST")).toHaveLength(1);
+    const marker = path.join(getPaprRoot(), "Jobs", job.id, "logs", ".pending-cloud-run.json");
+    await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("joins overlapping manual submissions for the same workspace and job", async () => {
+    const job = makeJob();
+    const service = makeJobsService(job);
+    vi.mocked(cloudApiFetch).mockResolvedValueOnce(Response.json({
+      jobId: job.id, status: "completed", exitCode: 0, stdout: "", stderr: "",
+    }));
+
+    await Promise.all([runJobInCloud(service, job.id), runJobInCloud(service, job.id)]);
+    expect(cloudApiFetch).toHaveBeenCalledTimes(1);
+    expect(service.applyCloudRunPatch).toHaveBeenCalledTimes(1);
   });
 });

@@ -14,6 +14,7 @@ import {
   resolveGatewayConnectionState,
   type GatewayConnectionState,
 } from "../../utils/gatewayConnectionState";
+import { getGatewayHttpBase } from "../../utils/gatewayHttpBase";
 import { scheduleSuspendAwareTimeout } from "../../utils/suspendAwareDeadline";
 
 export interface GatewayMessage {
@@ -73,11 +74,9 @@ class GatewayClient {
   private pongWaiters = new Set<() => void>();
 
   constructor() {
-    // Use localhost (which resolves to 127.0.0.1) for WebSocket connections
-    // Gateway listens on 0.0.0.0 to accept connections from any interface
-    const host = import.meta.env.VITE_GATEWAY_HOST || "localhost";
-    const port = import.meta.env.VITE_GATEWAY_PORT || "18789";
-    this.url = `ws://${host}:${port}`;
+    const url = new URL(getGatewayHttpBase());
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    this.url = url.origin;
 
     this.connect();
 

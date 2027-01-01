@@ -575,6 +575,7 @@ export class AgentService {
     options?: {
       allowedToolIds?: string[];
       maxSteps?: number;
+      signal?: AbortSignal;
       /** UI focus: open mini-app tab + optional metadata from renderer */
       focusContext?: UiAgentFocusContext;
       /** Internal: set true when this is an auto-recovery retry of an empty completion. Prevents infinite loops. */
@@ -596,6 +597,8 @@ export class AgentService {
     if (!this.initialized) {
       throw new Error("AgentService not initialized");
     }
+
+    options?.signal?.throwIfAborted();
 
     // ⏱️ PERFORMANCE TRACKING
     const perfStart = performance.now();
@@ -709,6 +712,9 @@ export class AgentService {
     // Keep a reference so the finally block can check if it's still the "current" controller
     // before clearing — a rapid second stream may have already replaced it.
     const abortController = new AbortController();
+    const streamSignal = options?.signal
+      ? AbortSignal.any([abortController.signal, options.signal])
+      : abortController.signal;
 
     const skipConcurrencyGate =
       options?._isContextCompressRetry === true ||
@@ -740,7 +746,7 @@ export class AgentService {
       try {
         for await (const event of gate.acquireWithEvents(
           chatId,
-          abortController.signal,
+          streamSignal,
         )) {
           if (event.type === "queued") {
             yield {
@@ -1006,14 +1012,6 @@ export class AgentService {
       checkpointTimer = setTimeout(() => {
         void persistCheckpoint();
       }, 5_000); // 5s debounce
-    };
-
-    /** Immediate checkpoint (first tool-call) — deferred so SQLite does not block yield/broadcast */
-    const immediateCheckpoint = (): void => {
-      if (checkpointTimer) clearTimeout(checkpointTimer);
-      setImmediate(() => {
-        void persistCheckpoint();
-      });
     };
 
     const persistIncompleteAssistant = async (params: {
@@ -1951,7 +1949,7 @@ export class AgentService {
         // Warnings start at 90 steps via prepareStep.
         stopWhen: (stopOptions: any) => {
           const stepCount = stopOptions.steps.length;
-          const maxSteps = options?.maxSteps ?? 100;
+          const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
           const FORCE_STOP = 95;
 
           // User sent a follow-up: finish this step (tool results kept) and
@@ -1992,7 +1990,7 @@ export class AgentService {
         // 2. trimOldestHistoryTurns drops oldest stored history at model-aware mid-turn cap
         // 3. Proactive Papr summarization before/after turns
         // 4. User can abort via UI (abortController)
-        abortSignal: abortController.signal,
+        abortSignal: streamSignal,
         ...(config.provider === "groq" || config.provider === "moonshot"
           ? { includeRawChunks: true }
           : {}),
@@ -2031,7 +2029,7 @@ export class AgentService {
           );
 
           // Check if approaching step limit and warn the model
-          const maxSteps = options?.maxSteps ?? 100;
+          const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
           const STEP_WARNING_THRESHOLD = 90;
           const stepNumber = stepOptions.stepNumber || 0;
 
@@ -2565,7 +2563,7 @@ export class AgentService {
         const baseStreamOpts = {
           apiKey: token,
           sessionId,
-          signal: abortController.signal,
+          signal: streamSignal,
           reasoning: reasoningLevel,
           ...(usePiAiAnthropic ? { cacheRetention: "long" as const } : {}),
         };
@@ -2589,7 +2587,7 @@ export class AgentService {
           );
         }
         const apiKeys = getApiKeysForSanitization();
-        const maxSteps = options?.maxSteps ?? 100;
+        const maxSteps = options?.maxSteps ?? config.maxSteps ?? 100;
 
         fullStream = createPiCodexStreamWithToolLoop(
           streamSimple as any,
@@ -2606,7 +2604,7 @@ export class AgentService {
           piToolContext,
           // Resume the loop when the model stops with plan work outstanding.
           async (stopInfo) => {
-            if (abortController.signal.aborted) {
+            if (streamSignal.aborted) {
               return null;
             }
             const { decideTurnEnd, buildPlanContinuationNudge } =
@@ -2617,7 +2615,7 @@ export class AgentService {
               trailingText: stopInfo.trailingText,
               endsOnToolWithoutText: stopInfo.trailingText.trim().length === 0,
               toolCallCount: stopInfo.totalToolCalls,
-              aborted: abortController.signal.aborted,
+              aborted: streamSignal.aborted,
               hasInterruptedTools: false,
               continuationsUsed: stopInfo.continuationsUsed,
               yieldedToUser: isYieldRequested(chatId),
@@ -2936,10 +2934,6 @@ export class AgentService {
               args: (tcPayload.args ?? {}) as Record<string, any>,
             });
           }
-          // First tool call in this turn → immediate checkpoint
-          if (toolCalls.length === 1) {
-            immediateCheckpoint();
-          }
         } else if (chunkType === "tool-result") {
           const trPayload = next.value.payload as
             | {
@@ -2972,8 +2966,14 @@ export class AgentService {
               }
             }
           }
-          // After each tool result, schedule a debounced checkpoint
-          scheduleCheckpoint();
+        }
+
+        if (chunkType === "text-delta" || chunkType === "reasoning-delta" ||
+            chunkType === "tool-call" || chunkType === "tool-result") {
+          // A renderer can see the first output and immediately lose the gateway.
+          // Commit the initial row before exposing that output. Debounce later writes.
+          if (!checkpointInserted) await persistCheckpoint();
+          else scheduleCheckpoint();
         }
 
         yield next.value;
@@ -3036,7 +3036,7 @@ export class AgentService {
       if (
         !usePiAi &&
         aiSdkStreamResult &&
-        !abortController.signal.aborted &&
+        !streamSignal.aborted &&
         !options?._isWrapUpContinuation
       ) {
         const {
@@ -3066,7 +3066,7 @@ export class AgentService {
             endsOnToolWithoutText:
               sequenceEndsWithToolWithoutTrailingText(sequence),
             toolCallCount: toolCalls.length,
-            aborted: abortController.signal.aborted,
+            aborted: streamSignal.aborted,
             hasInterruptedTools: false,
             continuationsUsed: attempt,
             yieldedToUser: isYieldRequested(chatId),
@@ -3107,7 +3107,7 @@ export class AgentService {
               chatId,
               apiKeys: getApiKeysForSanitization(),
               provider: config.provider,
-              abortSignal: abortController.signal,
+              abortSignal: streamSignal,
             });
 
             let continuationResult: Awaited<
@@ -3159,7 +3159,7 @@ export class AgentService {
       const wrapUpNeeded = shouldRequestWrapUpSummary({
         sequence,
         toolCallCount: toolCalls.length,
-        aborted: abortController.signal.aborted,
+        aborted: streamSignal.aborted,
         isWrapUpContinuation: Boolean(options?._isWrapUpContinuation),
         providerStreamFailed,
         yieldedToUser: isYieldRequested(chatId),
@@ -3194,7 +3194,7 @@ export class AgentService {
         // close (agent/finalReplyGuarantee.ts).
         const wrapUpIterator = runWrapUpWithRetry({
           chatId,
-          abortSignal: abortController.signal,
+          abortSignal: streamSignal,
           onAttemptStart: (mode, attemptNumber) => {
             if (attemptNumber > 1) {
               // The retry is another stream; its totals add to the turn too.
@@ -3222,7 +3222,7 @@ export class AgentService {
                   : piWrapUpDeps.streamOpts,
                 chatId,
                 apiKeys: getApiKeysForSanitization(),
-                abortSignal: abortController.signal,
+                abortSignal: streamSignal,
                 wrapUpMessage: instruction,
               });
             }
@@ -3239,7 +3239,7 @@ export class AgentService {
                 chatId,
                 apiKeys: getApiKeysForSanitization(),
                 provider: config.provider,
-                abortSignal: abortController.signal,
+                abortSignal: streamSignal,
                 wrapUpMessage: instruction,
               });
             }
@@ -3276,7 +3276,7 @@ export class AgentService {
         const skip = explainPostStreamWrapUp({
           sequence,
           toolCallCount: toolCalls.length,
-          aborted: abortController.signal.aborted,
+          aborted: streamSignal.aborted,
           isWrapUpContinuation: Boolean(options?._isWrapUpContinuation),
           yieldedToUser: isYieldRequested(chatId),
         });
@@ -3295,7 +3295,7 @@ export class AgentService {
         const wrapUpDecision = explainPostStreamWrapUp({
           sequence,
           toolCallCount: toolCalls.length,
-          aborted: abortController.signal.aborted,
+          aborted: streamSignal.aborted,
           isWrapUpContinuation: Boolean(options?._isWrapUpContinuation),
           yieldedToUser: isYieldRequested(chatId),
         });
@@ -3316,7 +3316,7 @@ export class AgentService {
           trailingTextAfterTools:
             toolCalls.length > 0 &&
             !sequenceEndsWithToolWithoutTrailingText(sequence),
-          aborted: abortController.signal.aborted,
+          aborted: streamSignal.aborted,
           contextTokens:
             piAiContextTokens > 0
               ? piAiContextTokens
@@ -3342,7 +3342,7 @@ export class AgentService {
         assistantText.length === 0 &&
         thinkingText.length === 0 &&
         toolCalls.length === 0 &&
-        !abortController.signal.aborted;
+        !streamSignal.aborted;
 
       if (
         isEmpty &&
@@ -3401,7 +3401,7 @@ export class AgentService {
           sequence,
           assistantText,
           toolCallCount: toolCalls.length,
-          aborted: abortController.signal.aborted,
+          aborted: streamSignal.aborted,
           isWrapUpContinuation: Boolean(options?._isWrapUpContinuation),
           providerStreamFailed,
         })
@@ -3558,7 +3558,7 @@ export class AgentService {
       const errorMessage =
         error instanceof Error ? error.message : "Unknown error";
       const isAbort =
-        abortController.signal.aborted ||
+        streamSignal.aborted ||
         errorMessage.toLowerCase().includes("abort") ||
         errorMessage.includes("aborted");
 
@@ -4721,6 +4721,7 @@ ${last15.substring(0, 8_000)}`;
     fallbackModel?: string;
     allowedToolIds?: string[];
     maxTurns?: number;
+    signal?: AbortSignal;
     appendLog?: (line: string) => Promise<void>;
     /** When set (sub-agent job), broadcast thinking/tool activity to MiniChatCard */
     delegationId?: string;
@@ -4861,6 +4862,7 @@ ${last15.substring(0, 8_000)}`;
           {
             allowedToolIds: input.allowedToolIds,
             maxSteps: input.maxTurns,
+            signal: input.signal,
           },
         )) {
           if (chunk.type === "error") {
@@ -5016,6 +5018,7 @@ ${last15.substring(0, 8_000)}`;
           {
             allowedToolIds: input.allowedToolIds,
             maxSteps: input.maxTurns,
+            signal: input.signal,
           },
         )) {
           if (chunk.type === "error") {
@@ -5099,6 +5102,7 @@ ${last15.substring(0, 8_000)}`;
         }
       }
 
+      input.signal?.throwIfAborted();
       const trimmed = text.trim();
       const diagnostics: IsolatedJobRunDiagnostics = {
         provider,
@@ -5298,6 +5302,7 @@ ${last15.substring(0, 8_000)}`;
     schemaDescription?: string;
     provider?: Provider;
     model?: string;
+    signal?: AbortSignal;
     /** Local image files (JPEG/PNG) the model should look at, e.g. rendered frames. */
     images?: string[];
     /** Try the user's other providers when the requested one fails (default true). */
@@ -5338,6 +5343,7 @@ ${last15.substring(0, 8_000)}`;
     const tried = new Set<string>();
     const errors: string[] = [];
     for (const [i, cand] of candidates.entries()) {
+      input.signal?.throwIfAborted();
       let auth: Awaited<ReturnType<typeof resolveJobSessionAuth>>;
       try {
         auth = await resolveJobSessionAuth({ provider: cand.provider, model: cand.model, requestedModel: cand.model });
@@ -5350,16 +5356,18 @@ ${last15.substring(0, 8_000)}`;
       tried.add(key);
       const runId = i ? `${chatId}-fb${i}` : chatId;
       try {
-        return await this.structuredAttempt(runId, prompt, systemPrompt, auth, attachments);
+        return await this.structuredAttempt(runId, prompt, systemPrompt, auth, attachments, input.signal);
       } catch (err) {
+        input.signal?.throwIfAborted();
         const msg = (err as Error).message;
         if (auth.authType === "oauth" && isRateLimit(msg)) {
           const retry = await resolveOAuthRateLimitRetryCredentials(auth.provider, auth.model);
           if (retry && retry.authType !== "oauth") {
             console.log(`[AgentService] Structured job: ${key} OAuth rate limited — retrying with ${retry.usePaprProxy ? "Papr proxy" : "API key"}`);
             try {
-              return await this.structuredAttempt(`${runId}-retry`, prompt, systemPrompt, { ...auth, ...retry }, attachments);
+              return await this.structuredAttempt(`${runId}-retry`, prompt, systemPrompt, { ...auth, ...retry }, attachments, input.signal);
             } catch (err2) {
+              input.signal?.throwIfAborted();
               errors.push(`${key} (${retry.usePaprProxy ? "proxy" : "API key"}): ${(err2 as Error).message}`);
               console.warn(`[AgentService] Structured job ${key} retry failed: ${(err2 as Error).message.slice(0, 200)}`);
               continue;
@@ -5380,6 +5388,7 @@ ${last15.substring(0, 8_000)}`;
     systemPrompt: string,
     auth: { provider: Provider; model: string; apiKey: string; authType: "oauth" | "apiKey"; usePaprProxy?: boolean },
     attachments: { id: string; name: string; kind: "file"; mimeType: string; filePath: string }[],
+    signal?: AbortSignal,
   ): Promise<{ chatId: string; object: unknown }> {
     const config: AgentConfigInternal = {
       provider: auth.provider,
@@ -5393,6 +5402,7 @@ ${last15.substring(0, 8_000)}`;
     let text = "";
     for await (const chunk of this.streamAgent(runChatId, prompt, config, {
       maxSteps: 10,
+      signal,
       ...(attachments.length ? { attachments } : {}),
     })) {
       if (chunk.type === "error") {
@@ -5404,6 +5414,7 @@ ${last15.substring(0, 8_000)}`;
         if (typeof payload.text === "string") text += payload.text;
       }
     }
+    signal?.throwIfAborted();
     const parsed = this.parseJsonFromResponse(text);
     // Structured jobs still search memory, so they still owe labels.
     await gradeRunSearchOutcomes({ runKey: runChatId, answerText: JSON.stringify(parsed), surface: "job:structured" });

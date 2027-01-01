@@ -1031,20 +1031,23 @@ export class AppService {
 
       const { ensureRegistryDatabase, applyRegistryDatabaseMigrations } =
         await import("./jobs/databaseMigrations.js");
-      const { shouldDeferRegistrySqliteFileForReplica } = await import(
-        "../utils/tursoReplicaEnabled.js"
-      );
-      await ensureRegistryDatabase(dbPath, {
-        deferSqliteFile: shouldDeferRegistrySqliteFileForReplica(),
-      });
-
-      const { initializeDatabaseRegistry } = await import(
-        "./DatabaseRegistryService.js"
-      );
+      const { defaultSyncModeForNewRegistryDb } = await import("../utils/tursoReplicaEnabled.js");
+      const { getPaprApiKey } = await import("../utils/keyResolver.js");
+      const { initializeDatabaseRegistry } = await import("./DatabaseRegistryService.js");
       const registry = await initializeDatabaseRegistry();
+      const existing = registry.getByPath(dbPath);
+      // The bundled app also runs without an account. A new local Home should
+      // have all its schema even when the workspace cannot reach a Turso primary.
+      const syncMode = existing
+        ? existing.syncMode
+        : await getPaprApiKey() ? defaultSyncModeForNewRegistryDb() : undefined;
+      await ensureRegistryDatabase(dbPath, {
+        deferSqliteFile: syncMode === "replica" || syncMode === "cloud-direct",
+      });
       let record = await registry.register({
         localPath: dbPath,
         label: DEFAULT_HOME_BRIEFS_DB_LABEL,
+        syncMode: syncMode ?? null,
         schemaOwnerAppId: appId,
         isolation: DEFAULT_HOME_BRIEFS_DB_ISOLATION,
         // No ownerJobId: that would name the Turso instance j-{jobId} and tie

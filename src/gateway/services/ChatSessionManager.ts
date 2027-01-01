@@ -151,8 +151,9 @@ export class ChatSessionManager {
 
       case "ollama": {
         // Ollama runs locally, no API key needed
-        const { ollama: ollamaProvider } = await import("ollama-ai-provider-v2");
-        model = ollamaProvider(config.model);
+        const { createOllama } = await import("ollama-ai-provider-v2");
+        const provider = createOllama({ baseURL: process.env.OLLAMA_BASE_URL });
+        model = provider(config.model);
         break;
       }
 

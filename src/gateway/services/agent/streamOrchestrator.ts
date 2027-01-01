@@ -582,6 +582,7 @@ export async function* orchestrateModelStream(
   const TEXT_BUFFER_MIN = streamOptions?.textBufferMin ?? 50;
   const REASONING_BUFFER_MIN = 1; // Stream reasoning in real-time (no batching)
   let textBuffer = "";
+  let hasEmittedText = false;
   let reasoningBuffer = "";
 
   let assistantText = "";
@@ -741,7 +742,9 @@ export async function* orchestrateModelStream(
           assistantText += text;
         }
 
-        if (textBuffer.length >= TEXT_BUFFER_MIN) {
+        // Deliver the initial text even if the model pauses before a full batch.
+        if (textBuffer.length > 0 && (!hasEmittedText || textBuffer.length >= TEXT_BUFFER_MIN)) {
+          hasEmittedText = true;
           yield createChatStreamChunk(
             "text-delta",
             { text: textBuffer },

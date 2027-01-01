@@ -35,6 +35,7 @@ export interface CloudApiFetchOptions {
   skipActingUser?: boolean;
   /** Request-scoped key (cloud app host session enrichment). */
   apiKey?: string;
+  idempotencyKey?: string;
 }
 
 const GZIP_MIN_BYTES = 1024;
@@ -82,6 +83,7 @@ export async function cloudApiFetch(
         "X-API-Key": apiKey,
         "Content-Type": "application/json",
         "Accept-Encoding": "gzip",
+        ...(opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),
       },
       signal,
     };

@@ -55,6 +55,8 @@ export interface CloudRuntimeErrorResponse {
 /** Full runtime patch delivered via heartbeat (supersedes thin notification). */
 export interface JobRuntimePatch {
   jobId: string;
+  runId?: string;
+  requestId?: string;
   status: string;
   lastRunAt?: string;
   completedAt?: string;

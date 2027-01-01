@@ -679,6 +679,7 @@ export interface ElectronAPI {
 
   // App metadata
   getAppVersion: () => Promise<string>;
+  env: { NODE_ENV: string; GATEWAY_PORT: string };
 
   // Auto-updater API
   updater: {

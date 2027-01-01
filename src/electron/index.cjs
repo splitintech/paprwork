@@ -37,6 +37,10 @@ const {
 // This determines the keychain entry name: "Papr Work Safe Storage"
 app.setName("Papr Work");
 
+// Set the application path as well as Chromium's path before taking the profile lock.
+const userDataOverride = app.commandLine.getSwitchValue("user-data-dir");
+if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
+
 // Real Chrome owns port 9222 for platform jobs + agent automation.
 // Enable embedded Electron CDP only when explicitly requested (PAPR_PLATFORM_EMBEDDED_CDP=1).
 if (process.env.PAPR_PLATFORM_EMBEDDED_CDP === "1") {
@@ -2338,7 +2342,10 @@ function setupAutoUpdater() {
   ipcMain.on("updater:check", () => {
     console.log("[AutoUpdater] Manual check requested");
     
-    // Check if running in development/unpackaged mode
+    if (process.env.PAPR_AUTO_UPDATE === "false") {
+      sendUpdateStatus("error", formatUpdateError("Updates are disabled for this process."));
+      return;
+    }
     if (!app.isPackaged) {
       console.log("[AutoUpdater] Skipping check - app is not packaged");
       sendUpdateStatus("error", formatUpdateError(
@@ -2356,11 +2363,7 @@ function setupAutoUpdater() {
   // Check on launch (after a short delay to not block startup)
   setTimeout(() => {
     // Skip auto-check in development mode
-    if (!app.isPackaged) {
-      console.log("[AutoUpdater] Skipping initial check - app is not packaged");
-      return;
-    }
-    
+    if (!app.isPackaged || process.env.PAPR_AUTO_UPDATE === "false") return;
     autoUpdater.checkForUpdates().catch((err) => {
       console.error("[AutoUpdater] Initial check failed:", err.message);
       sendUpdateStatus("error", formatUpdateError(err.message));
@@ -2776,17 +2779,17 @@ app.whenReady().then(async () => {
   }
 
   // Register custom URL protocol for papr:// deep links
-  if (process.defaultApp) {
-    if (process.argv.length >= 2) {
-      const registered = app.setAsDefaultProtocolClient('papr', process.execPath, [path.resolve(process.argv[1])]);
-      console.log('[Electron] Protocol handler registered (dev mode):', registered);
+  if (process.env.PAPR_REGISTER_PROTOCOL !== "false") {
+    if (process.defaultApp) {
+      if (process.argv.length >= 2) {
+        const registered = app.setAsDefaultProtocolClient('papr', process.execPath, [path.resolve(process.argv[1])]);
+        console.log('[Electron] Protocol handler registered (dev mode):', registered);
+      }
+    } else {
+      const registered = app.setAsDefaultProtocolClient('papr');
+      console.log('[Electron] Protocol handler registered (production):', registered);
     }
-  } else {
-    const registered = app.setAsDefaultProtocolClient('papr');
-    console.log('[Electron] Protocol handler registered (production):', registered);
   }
-  
-  console.log('[Electron] isDefaultProtocolClient for papr://:', app.isDefaultProtocolClient('papr'));
 
   // Load ESM modules first
   await loadESMModules();

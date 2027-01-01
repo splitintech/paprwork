@@ -237,7 +237,6 @@ export class AgentJobExecutor implements IJobExecutor {
     await params.appendLog(`Environment: ${envBlock}`);
 
     const jobsService = getJobsService();
-    jobsService.registerAgentRun(params.job.id, params.runId);
 
     const jobChatId = `job:${params.job.id}:${params.runId}`;
     const writeTargets = await resolveJobWriteTargets(params.job);
@@ -318,6 +317,7 @@ export class AgentJobExecutor implements IJobExecutor {
     let executionError: Error | null = null;
     let runDiagnostics: IsolatedJobRunDiagnostics | undefined;
 
+    jobsService.registerAgentRun(params.job.id, params.runId);
     try {
       if (params.job.outputMode === "structured" && params.job.outputSchema) {
         // ✅ Proper structured output via AI SDK generateObject
@@ -336,6 +336,7 @@ export class AgentJobExecutor implements IJobExecutor {
           schemaDescription: `Structured output for job: ${params.job.name}`,
           provider: session.provider,
           model: session.model,
+          signal: params.signal,
         });
 
         outputText = JSON.stringify(structuredResult.object, null, 2);
@@ -350,6 +351,7 @@ export class AgentJobExecutor implements IJobExecutor {
           prompt: session.prompt,
           provider: session.provider,
           model: session.model,
+          signal: params.signal,
           fallbackProvider: session.fallbackProvider,
           fallbackModel: session.fallbackModel,
           allowedToolIds: session.allowedToolIds,
@@ -374,6 +376,7 @@ export class AgentJobExecutor implements IJobExecutor {
     }
     // ─────────────────────────────────────────────────────────────────────────
 
+    params.signal?.throwIfAborted();
     if (params.job.deliver?.channel === "chat" && params.job.type !== "subagent") {
       // Sub-agent delegations: SubAgentResponseTrigger posts the user-facing summary.
       const deliveryMessage = {

@@ -299,6 +299,16 @@ export class AgentStreamRegistry {
       ws,
     } = params;
 
+    const previousRequest = this.streamsByRequestId.get(requestId);
+    if (previousRequest) {
+      if (previousRequest.chatId !== chatId) {
+        sendError(ws, requestId, { chatId, error: "Request ID is already in use." });
+      } else if (!previousRequest.subscribers.has(ws)) {
+        this.addSubscriber(ws, requestId, chatId, requestId);
+      }
+      return;
+    }
+
     let previousStreamStopped: Promise<void> = Promise.resolve();
     const existingRequestId = this.requestIdByChatId.get(chatId);
     if (existingRequestId) {

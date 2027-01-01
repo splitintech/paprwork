@@ -37,6 +37,7 @@ describe("JobsService.applyCloudRunPatch", () => {
           type: "bash",
           appIds: ["__standalone__"],
           command: "echo test",
+          executionCapability: "local-only",
           createdAt,
         },
         null,
@@ -67,6 +68,7 @@ describe("JobsService.applyCloudRunPatch", () => {
             type: "bash",
             appIds: ["__standalone__"],
             command: "echo test",
+            executionCapability: "local-only",
             createdAt,
           },
         ],
@@ -98,6 +100,29 @@ describe("JobsService.applyCloudRunPatch", () => {
       process.env.GATEWAY_MODE = prevGatewayMode;
     }
     await rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  test("reconciles an interrupted local run persisted only in the runtime file", async () => {
+    const runtimePath = path.join(tmpRoot, "Jobs", "test-job-id", JOB_RUNTIME_FILE_NAME);
+    await writeFile(runtimePath, JSON.stringify({
+      status: "running",
+      updatedAt: new Date().toISOString(),
+      currentExecutionId: "fixture-run-id",
+      lastRunSource: "desktop",
+    }));
+
+    const restarted = new JobsService();
+    await restarted.initialize();
+    try {
+      expect(await restarted.getJob("test-job-id")).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("Interrupted"),
+        currentExecutionId: undefined,
+      });
+      expect(JSON.parse(await readFile(runtimePath, "utf8"))).toMatchObject({ status: "failed" });
+    } finally {
+      await restarted.waitForStartupMaintenance();
+    }
   });
 
   test("applies newer patch and advances scheduleState", async () => {
