@@ -48,11 +48,33 @@ Package a candidate for the platforms the fork will claim. Install in a clean pr
 
 **Acceptance.** The release record contains candidate versions, install/upgrade evidence, one local tool run and the status of each advertised hosted path.
 
+## Implementation and qualification record · 1 January 2027
+
+| Step | Implementation and evidence | Release acceptance |
+| --- | --- | --- |
+| 1. Desktop → gateway → model | The production renderer derives its HTTP and WebSocket gateway port from Electron preload. `scripts/test-functional-readiness.mjs` starts Electron on a free port with empty Chromium and Papr profiles, checks the rendered application and gateway health, and exercises a missing model key and the conversation ID on the first output from a loopback Ollama fixture. Model authentication logs retain only the authentication method. | Repeat with an authorized model account and keep the provider receipt. |
+| 2. Real local tool job | The fixture selects a synthetic file in one temporary job directory. Its subagent exposes `read_file` and `write_file`, and the real job executor writes a short text file after the read tool returns the synthetic marker. The harness checks the logs, file contents, and the renderer’s artifact endpoint. The deterministic model fixture supplies tool decisions. | Open the artifact in the installed application and check its tool result as an operator against the chosen model. |
+| 3. Restart and cancellation | The gateway saves initial model output before sending it and preserves the same assistant row at completion. It replays a repeat stream request while that request remains in its registry. The harness asserts message order, stable IDs and the provider request count after reopening, checks that cancellation closes the model request, and force-stops the fixture processes during an active job to check its persisted interrupted status. | Retain the candidate transcript, job ID and artifact locator from the run. |
+| 4. Hosted execution | The desktop records an intent before submitting a manual cloud job. Concurrent clicks share one in-process request. After a lost response, the next click checks for the previous result using that request ID. A matching provider terminal event updates the workspace job; an ambiguous response keeps dispatch blocked. Six focused cloud dispatch/correlation tests use a simulated memory API. Both hosted processes returned HTTP 200 locally with synthetic configuration. The agent gateway refused a missing shared key and rejected a malformed authenticated request. | Account-backed gateway, app-host behavior, durable provider correlation, cancellation, billing, cloud artifact return and teardown require a disposable deployment and provider account. |
+| 5. Platform distribution | The unsigned candidate workflow assembles and exercises the bundle on macOS arm64 and x64, Windows x64 and Linux x64. It runs the same isolated fixture against each executable. | A passing candidate job covers bundle startup and fixture behavior. Signed installer installation, previous-version profile migration, commercial login, and the live hosted flow require separate release evidence. |
+
+### Reproduce the isolated desktop run
+
+From a fresh checkout with Node 24 and a graphical session, run `npm ci`, `npm run build`, and `node scripts/test-functional-readiness.mjs`. On headless Linux wrap the last command in `xvfb-run --auto-servernum`. To test an already assembled application, set `PAPR_READINESS_EXECUTABLE` to the application executable. The script uses temporary profiles, the Ollama wire protocol over loopback, and no provider key. Set `PAPR_READINESS_REAL_BASE_URL`, `PAPR_READINESS_REAL_MODEL` and `PAPR_READINESS_REAL_PROVIDER` (`ollama` or `openai`) to add a short inference turn against a local Ollama or OpenAI Responses-compatible endpoint after the fixture passes. It checks that telemetry and cloud settings survive restart after disabling them in the isolated profile.
+
+To produce an unsigned candidate on the host, run `npx electron-builder --dir --publish never` with the host target from the [Desktop functional readiness workflow](../../.github/workflows/functional-readiness.yml). Use the candidate executable for the same fixture. For an installer upgrade receipt, first create the synthetic job and artifact in a previous released build. Quit the previous build, copy both its Chromium profile and Papr workspace, and launch the candidate on the copies. Check privacy preferences, chat identity, job status and artifact contents before publishing a platform release.
+
+### Qualify hosted execution in a disposable account
+
+Use a namespace with no existing schedules. Deploy the [Cloud Agent Gateway](../../Dockerfile.cloud-agent-gateway) for job execution. Deploy the [Cloud App Host](../../Dockerfile.cloud-app-host) if the acceptance job serves a hosted mini-app. Configure their separate shared keys and the workspace repository, memory runtime, model credentials and any test database needed by the chosen job. Push the synthetic job and record the workspace/job ID, desktop request ID, provider execution ID, timestamps and artifact location. Interrupt only the client response once, then reopen the same workspace and check the provider run before invoking **Run in Cloud** again. Compare the provider’s single run and billing entry to the desktop result, then cancel any held run at the provider and tear down the disposable resources. The desktop also retains the provider run ID when the runtime supplies it.
+
+A lost response with no matching provider receipt keeps `Jobs/<job-id>/logs/.pending-cloud-run.json` in the originating workspace. Leave the marker in place until you have confirmed the outcome using the provider’s history. If the provider establishes that dispatch was rejected or the operator records a terminal result, quit the app, preserve the marker with the receipt, and move the marker out of the job log folder before starting a new run. The runtime’s end-to-end support for the submitted `Idempotency-Key` and matching `requestId` must be recorded in the hosted acceptance run.
+
 ## Verification
 
 - Compile the local agent gateway. `npm run build:gateway`.
 - Build the desktop process. `npm run build:electron`.
-- Repeat the focused audited tests. `npx vitest run --project unit-backend tests/agent-first-chunk-watchdog.test.ts tests/agent-message-persistence.test.ts tests/agent-chat-llm-requirements.test.ts`.
+- Repeat the audited and cloud recovery tests. `npx vitest run --project unit-backend tests/agent-first-chunk-watchdog.test.ts tests/agent-message-persistence.test.ts tests/agent-chat-llm-requirements.test.ts tests/cloud-job-run.test.ts`. The focused run passed 31 tests.
 
 ## Recovery and handoff
 

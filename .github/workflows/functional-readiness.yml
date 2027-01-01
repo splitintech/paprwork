@@ -1,0 +1,66 @@
+name: Desktop functional readiness
+
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/functional-readiness.yml'
+      - 'scripts/test-functional-readiness.mjs'
+      - 'src/electron/**'
+      - 'src/gateway/**'
+      - 'src/core/**'
+      - 'ui/**'
+      - 'package*.json'
+      - 'electron-builder.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Unsigned candidate (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac-arm64
+            runner: macos-15
+            flags: --mac --arm64 -c.mac.identity=null -c.mac.notarize=false
+            executable: release/mac-arm64/Papr Work.app/Contents/MacOS/Papr Work
+          - platform: mac-x64
+            runner: macos-15-intel
+            flags: --mac --x64 -c.mac.identity=null -c.mac.notarize=false
+            executable: release/mac/Papr Work.app/Contents/MacOS/Papr Work
+          - platform: windows-x64
+            runner: windows-latest
+            flags: --win --x64
+            executable: release/win-unpacked/Papr Work.exe
+          - platform: linux-x64
+            runner: ubuntu-latest
+            flags: --linux --x64
+            executable: release/linux-unpacked/paprwork
+            display: xvfb-run --auto-servernum
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      VITE_REQUIRE_PAPR_AUTH: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Build and assemble an unsigned candidate
+        run: |
+          npm run build
+          npx electron-builder --dir --publish never ${{ matrix.flags }}
+      - name: Exercise the packaged desktop and gateway
+        env:
+          PAPR_READINESS_EXECUTABLE: ${{ matrix.executable }}
+        run: ${{ matrix.display }} node scripts/test-functional-readiness.mjs

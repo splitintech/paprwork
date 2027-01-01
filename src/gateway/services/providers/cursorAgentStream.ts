@@ -27,6 +27,7 @@ import { syncTursoBeforeCloudRun } from "../TursoSyncBridge.js";
 interface CursorStreamOptions {
   allowedToolIds?: string[];
   maxSteps?: number;
+  signal?: AbortSignal;
   _isSilentRetry?: boolean;
   _skipSaveUserMessage?: boolean;
 }
@@ -112,7 +113,9 @@ export async function* streamCursorAgentTurn(
       prompt: userMessage,
       modelId: config.model,
       paprApiKey: config.apiKey,
-      signal: abortController.signal,
+      signal: options?.signal
+        ? AbortSignal.any([abortController.signal, options.signal])
+        : abortController.signal,
     });
 
     const apiKeys = getApiKeysForSanitization();

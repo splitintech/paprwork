@@ -1,9 +1,12 @@
 /** HTTP base URL for the local Gateway (REST routes like /api/app-agent/*). */
 export function getGatewayHttpBase(): string {
-  if (import.meta.env.DEV) {
-    const host = import.meta.env.VITE_GATEWAY_HOST || "localhost";
-    const port = import.meta.env.VITE_GATEWAY_PORT || "18789";
-    return `http://${host}:${port}`;
+  const desktopPort =
+    typeof window !== "undefined" ? window.electronAPI?.env?.GATEWAY_PORT : undefined;
+  if (desktopPort) {
+    return `http://localhost:${desktopPort}`;
   }
-  return "http://localhost:18789";
+
+  const host = import.meta.env.VITE_GATEWAY_HOST || "localhost";
+  const port = import.meta.env.VITE_GATEWAY_PORT || "18789";
+  return `http://${host}:${port}`;
 }

@@ -1401,7 +1401,7 @@ export class JobsService {
     patch: JobRuntimePatch,
     status: JobStatus,
   ): Promise<void> {
-    const runId = `${job.id}-cloud-${Date.parse(patch.recordedAt) || Date.now()}`;
+    const runId = patch.runId ?? patch.requestId ?? `${job.id}-cloud-${Date.parse(patch.recordedAt) || Date.now()}`;
     const completedAt = patch.completedAt ?? patch.recordedAt;
 
     try {
