@@ -155,11 +155,10 @@ async function launch(gatewayPort, providerPort, realModel) {
   });
   application.process().stdout?.on("data", (chunk) => { log += chunk.toString(); });
   application.process().stderr?.on("data", (chunk) => { log += chunk.toString(); });
-  const actualProfile = await application.evaluate(({ app }) => app.getPath("userData"));
-  assert.equal(path.resolve(actualProfile), path.resolve(profile));
-
   const page = await application.firstWindow({ timeout: 60_000 });
   await page.getByTestId("new-chat-button").waitFor({ timeout: 60_000 });
+  const actualProfile = await application.evaluate(({ app }) => app.getPath("userData"));
+  assert.equal(path.resolve(actualProfile), path.resolve(profile));
   const port = String(gatewayPort);
   const origin = `http://localhost:${port}`;
   assert.equal(new URL(page.url()).origin, origin);
@@ -259,6 +258,8 @@ async function closeDesktop({ force = false } = {}) {
 
 async function restart(gatewayPort, providerPort) {
   await closeDesktop({ force: true });
+  // Let Chromium release the old profile's child-process handles before relaunch.
+  await delay(300);
   return launch(gatewayPort, providerPort);
 }
 
@@ -370,6 +371,7 @@ async function qualifyFixture(gatewayPort, providerPort) {
   assert.match(logs.logs, /Tool: read_file/);
   assert.match(logs.logs, /Tool: write_file/);
   assert.match(logs.logs, new RegExp(sample));
+  console.log(`Local job completed both file tools and saved its artifact (${job.id})`);
 
   async function createHeldJob(name, command) {
     return call(page, "jobs:create", {
@@ -383,6 +385,7 @@ async function qualifyFixture(gatewayPort, providerPort) {
   assert.equal((await call(page, "jobs:stop", { jobId: stoppedJob.id })).status, "cancelled");
   await waitUntil(() => closedResponses.has(cancelledJobPrompt), "model connection to close after cancellation");
   assert.equal((await response(page, running)).data.status, "cancelled");
+  console.log(`Job cancellation closed the model request (${stoppedJob.id})`);
 
   const held = await createHeldJob("Readiness interrupted job", stoppedJobPrompt);
   await send(page, "jobs:run", { jobId: held.id });
